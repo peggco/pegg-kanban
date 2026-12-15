@@ -6,7 +6,7 @@
 
 ### A board that runs your agent.
 
-A five-column Kanban board with a local web UI that runs the Pegg agent. A card in the trigger column starts one `pegg run --auto` process; integration plugins add issue sync, worktrees, and change requests through hooks.
+A workflow Kanban board with a local web UI that runs your own agents. Define agents (provider, model, prompt), attach them to dynamic columns, and let columns open worktrees, run agents in sequence, and auto-merge. Every prompt ends with `/goal` by default; integration plugins add issue sync and change requests through hooks.
 
 [Plugins docs](https://docs.pegg.dev/pegg/configurations/plugins/) · [Releases](https://github.com/peggco/pegg-kanban/releases) · [Website](https://pegg.dev) · [Discussions](https://github.com/peggco/pegg/discussions)
 
@@ -26,16 +26,21 @@ Then load the `kanban` skill with `/kanban` before the first board tool call.
 
 ## Features
 
-- Five columns: `backlog`, `ready`, `in_progress` (trigger), `review`, `done` (terminal).
-- Drag-and-drop with optimistic updates and toasts; accessible column select fallback.
-- Card drawer with editable fields, run state, cancel/retry, and a live log tail.
-- Bounded parallel agent runs (`max_parallel`), per-card logs, process-group cancel.
-- Board stored at `<workdir>/.pegg/kanban/board.json` with a file lock and atomic rename.
+- Single-project board per repository; starter columns: `backlog`, `ready`, `in_progress` (Issue Solver + worktree + trigger), `review` (Review Agent), `qa` (QA Agent), `merge` (auto-merge), `done` (terminal).
+- Dynamic columns with full UI/API CRUD: add, edit, reorder, delete (cards move to a chosen column). Per-column workflow settings: attached agent, auto-run on enter, open worktree on enter, auto-merge on enter, next column on success, WIP, terminal.
+- Per-board agents with name, description, provider, model, and prompt template. Builtin starter agents (`issue-solver`, `review-agent`, `qa-agent`) are editable and more can be added/deleted.
+- Prompts built from the attached agent's template plus card/issue/comments; every prompt ends with ` /goal` by default (`goal_suffix`, default `true`).
+- Agent provider/model passed to `pegg run --provider` / `--model` (agent values, falling back to `provider`/`model` settings).
+- Core git worktrees under `<repo>/.pegg-worktrees/<slug>` on `pegg/<slug>` branches; reused across later columns and cleaned up after merge.
+- Automatic merge into the base branch on entering a `merge` column (`auto_merge_mode: local`, or `provider` via `kanban.card.merge` hook); conflicts/failed runs leave the card in the merge column with error details.
+- Chat-style card activity feed (comments, agent runs with diff stats/files/commits, handoffs, worktree and merge events) with live SSE log streaming (`run.log`).
+- Drag-and-drop cards/columns, optimistic updates, toasts, search, accessible fallback controls.
+- Bounded parallel agent runs (`max_parallel`), per-card logs, process-group cancel, cancel/retry/merge-retry endpoints.
+- Board stored at `<workdir>/.pegg/kanban/board.json` with a file lock and atomic rename (v1 boards migrate automatically to v2 starter workflow).
 - SSE live updates (`/api/events`) with automatic reconnect and polling fallback.
 - Provider-neutral issue sync, feedback, transitions, and change requests through hooks.
 - No provider names, credentials, or API clients inside the Kanban plugin.
-- Dark/light through `prefers-color-scheme`, responsive down to 360 px, visible focus
-  rings, `Escape` closes dialogs, `n` opens the new-card dialog.
+- Dark/light theme toggle, responsive down to narrow screens, visible focus rings, `Escape` closes dialogs, `n` opens the new-card dialog.
 
 ## Build and install
 
@@ -127,6 +132,9 @@ plugin `Deps.Options`. Environment overrides are applied last.
         "change_request_provider": "",
         "change_request_providers": {},
         "transition_on_success": "",
+        "goal_suffix": true,
+        "worktree_root": ".pegg-worktrees",
+        "auto_merge_mode": "local",
         "hooks_timeout_seconds": 90
       }
     }
@@ -143,11 +151,11 @@ plugin `Deps.Options`. Environment overrides are applied last.
 | `auto_open` | `true` | Open the browser when starting detached |
 | `pegg_binary` | resolved | `$PEGG_BIN`, `~/.pegg/bin/pegg`, then `pegg` on `PATH` |
 | `agent_args` | `[]` | Extra arguments inserted before the prompt, e.g. `["--model","x"]` |
-| `provider` / `model` | empty | Stored for host configuration; the runner does not invent flags for them |
+| `provider` / `model` | empty | Fallback provider/model passed to `pegg run --provider/--model` when an agent does not set its own |
 | `max_parallel` | `2` | Concurrent agent runs |
-| `trigger_column` | `in_progress` | Column that starts a run |
-| `review_column` | `review` | Column for successful runs |
-| `auto_move_on_success` | `true` | Move succeeded cards to `review` |
+| `trigger_column` | `in_progress` | Legacy fallback trigger column when no column defines workflow flags |
+| `review_column` | `review` | Legacy fallback success column when no column defines `on_success` |
+| `auto_move_on_success` | `true` | Legacy fallback: move succeeded cards to `review` when no column uses `on_success` |
 | `auto_answer` | `true` | Feed `auto_answer_value` to pegg's interactive prompts so autonomous runs never hang |
 | `auto_answer_value` | `1` | Answer written to stdin (`1` = Allow / first option) |
 | `base_branch` | empty | Base branch passed to the optional worktree hook |
@@ -162,6 +170,9 @@ plugin `Deps.Options`. Environment overrides are applied last.
 | `change_request_provider` | empty | Change-request provider for cards with no issue (or no route) |
 | `change_request_providers` | `{}` | Route issue provider → change-request provider, e.g. `{"jira":"bitbucket"}` |
 | `transition_on_success` | empty | Status to pass to integrations that support transitions |
+| `goal_suffix` | `true` | Append ` /goal` to the end of every agent prompt |
+| `worktree_root` | `.pegg-worktrees` | Relative (to repo) or absolute root for core-created worktrees |
+| `auto_merge_mode` | `local` | `local` merges the worktree branch with git; `provider` asks the `kanban.card.merge` hook |
 | `hooks_timeout_seconds` | `90` | Timeout for hook dispatch calls |
 
 Environment overrides:
@@ -187,7 +198,10 @@ Environment overrides:
 | `PEGG_KANBAN_CHANGE_REQUEST_PROVIDER` | Default change-request provider |
 | `PEGG_KANBAN_CHANGE_REQUEST_PROVIDERS` | JSON object of issue provider → change-request provider |
 | `PEGG_KANBAN_TRANSITION_ON_SUCCESS` | Status for integrations |
-| `PEGG_KANBAN_BASE` | Base branch for the optional worktree hook |
+| `PEGG_KANBAN_GOAL_SUFFIX` | `true`/`false` for appending ` /goal` |
+| `PEGG_KANBAN_WORKTREE_ROOT` | Worktree root directory |
+| `PEGG_KANBAN_AUTO_MERGE_MODE` | `local` or `provider` |
+| `PEGG_KANBAN_BASE` | Base branch for worktrees/merge and hooks |
 | `PEGG_KANBAN_AUTO_OPEN` | `true`/`false` |
 | `PEGG_KANBAN_AUTO_ANSWER` | `true`/`false` |
 | `PEGG_KANBAN_AUTO_ANSWER_VALUE` | Answer written to stdin |
@@ -206,10 +220,10 @@ token uses `PEGG_KANBAN_TOKEN`).
 
 ```text
 <workdir>/.pegg/kanban/
-├── board.json          # board, columns, cards, run state, per-provider sync metadata
+├── board.json          # board, agents, columns, cards, activity, run/merge state, sync metadata
 ├── board.json.lock     # O_CREATE|O_EXCL lock, 25 ms retries, 2 s timeout, 10 s stale
 ├── events.jsonl        # append-only events (card.created, card.moved, run.*, sync.completed)
-├── logs/<card-id>.log  # combined stdout/stderr of the agent run
+├── logs/<card-id>.log  # latest combined stdout/stderr of the agent run
 ├── server.json         # server metadata {pid,host,port,url,started_at,workdir,board,embedded}
 └── server.log          # detached server stdout/stderr
 ```
@@ -221,22 +235,18 @@ applies the mutation, updates `updated_at`, writes `board.json.tmp`, and renames
 ## Web UI
 
 `http://127.0.0.1:7878/` serves `web/index.html`, `web/app.js`, and `web/style.css` from
-`go:embed`. No fonts, scripts, or styles are fetched remotely.
+`go:embed` (plain vanilla HTML/CSS/JS, no build step). The UI shell has a slim icon rail, a project sidebar (repo identity, workflow summary showing the worktree/merge columns, agents list, column counts), the board, and a right-hand card activity panel.
 
-- **Header**: board name, repo/workdir, live server state, search, issue sync, new card.
-- **Columns**: counts, optional WIP limits (`count/wip`, red when over), drop targets.
-- **Cards**: title, priority, source, issue link, branch, run badge.
-- **Drag and drop**: drops POST `/api/cards/{id}/move`; the UI updates optimistically
-  and reconciles with the server response. Dropping into the trigger column starts a run.
-- **Drawer**: editable title, description, column, priority, labels, assignee; optional
-  worktree/branch, issue, run metadata; Save, Run, Retry, Cancel, Delete; log viewer
-  polling every 2 s while open.
-- **New card**: title, description, column, priority, labels, optional issue repo/number.
+- **Top bar**: board/repo name, live server state, search, Sync, Add column, New card.
+- **Columns**: header with count/WIP, attached-agent chip (click to change), `+` add card, menu to edit/move/delete; an Add column tile closes the board. Column editor exposes name, agent, auto-run, worktree, auto-merge, on-success handoff, WIP, terminal.
+- **Cards**: issue/repo key, working/merge status, title, labels/priority, agent chip, relative time.
+- **Drag and drop**: drops POST `/api/cards/{id}/move`; the UI updates optimistically and reconciles with the server response. Entering a flagged column opens a worktree, starts the attached agent, or runs the merge workflow.
+- **Activity panel**: chat-style timeline from `card.activity` — user comments with composer, agent run messages with live streamed logs (SSE `run.log`), diff stat cards (files, `+`/`-`, commits), handoff/status/worktree/merge rows, errors. Actions: Run/Retry, Cancel, Merge retry, Edit, Delete.
+- **Agent manager**: create/edit/delete agents with name, description, provider (select from configured pegg providers or custom), model, and prompt template.
+- **Card modal & column modal**: all card/column fields.
 - **Issue sync**: provider, target, labels, state, limit, query; shows imported/updated counts or per-provider errors.
-- **Live updates**: `/api/events` SSE. After three failures the UI polls every 10 s and
-  keeps retrying SSE with backoff.
-- **Keyboard**: `Escape` closes the topmost dialog/drawer, `n` opens the new-card dialog
-  when focus is not in a form. Cards open with Enter/Space.
+- **Live updates**: `/api/events` SSE (`board`, `card`, `run.log`). After three failures the UI polls every 10 s and keeps retrying SSE with backoff.
+- **Keyboard**: `Escape` closes the topmost dialog/drawer/panel, `n` opens the new-card dialog when focus is not in a form. Cards open with Enter/Space.
 
 If an API token is configured, `pegg kanban open` appends `?token=...` to the browser URL
 so the page can authenticate its fetches and EventSource connection. The token is never
@@ -244,16 +254,16 @@ printed by commands or tools.
 
 ## Runner lifecycle
 
-1. A card is moved into `trigger_column` (or `POST /run` is called).
-2. The runner marks it `queued` and waits for the `max_parallel` semaphore.
-3. When a slot is free it calls the `kanban.run.prepare` filter. If no handler changes
-   the context, the run uses the repository root. It writes `logs/<card-id>.log` and
-   marks the run `running` with `started_at` and `pid`.
+1. A card enters a column (move/patch or automatic handoff). Entering a column with `worktree: true` creates or reuses `<repo>/.pegg-worktrees/<slug>` on `pegg/<slug>` from the base branch. Entering a column with `trigger: true` (or a legacy trigger column when no column defines workflow flags) queues a run for the column's attached agent. Entering a column with `merge: true` starts the merge flow instead of a run.
+2. The runner marks the card `queued` and waits for the `max_parallel` semaphore.
+3. When a slot is free it calls the `kanban.run.prepare` filter with the existing/prepared context (`prepared: true` for core worktrees). If no handler changes the context, the run uses that context or the repository root. It writes `logs/<card-id>.log` and marks the run `running` with `started_at` and `pid`.
 4. It spawns:
 
    ```text
-   <pegg_binary> run --auto [agent_args...] <prompt>
+   <pegg_binary> run --auto [--provider <p>] [--model <m>] [agent_args...] <prompt>
    ```
+
+   Provider/model come from the attached agent, falling back to the global `provider`/`model` settings. The prompt uses the agent's prompt template (falling back to the default template), includes card/issue/run-environment/comments, and ends with ` /goal` unless `goal_suffix` is disabled. Agent runs append a `run` activity entry that is updated on completion with output, exit code, and worktree diff stats (`files`, `insertions`, `deletions`, `commits`).
 
    with `cmd.Dir` set to the worktree or repository root, `SysProcAttr{Setpgid: true}`,
    and stdout+stderr
@@ -264,6 +274,7 @@ printed by commands or tools.
    PEGG_KANBAN_SERVER=http://127.0.0.1:<port>
    PEGG_KANBAN_CARD=<card id>
    PEGG_KANBAN_BOARD=<absolute board.json path>
+   PEGG_KANBAN_AGENT=<agent id>
    PEGG_KANBAN_TOKEN=<token, when configured>
    ```
 
@@ -272,24 +283,16 @@ printed by commands or tools.
    This keeps pegg's interactive permission and ask prompts from stalling or rejecting an
    autonomous run. The writer stops when the child exits.
 
-5. Exit code `0` means success: the card moves to `review_column` (unless disabled),
-   then the `kanban.card.succeeded` action runs. Non-zero keeps the card in the
-   trigger column with `run.status=failed`, `exit_code`, and the last 20 log lines in
-   `run.error`.
-6. Cancel sends `SIGTERM` to the process group, waits 5 s, then `SIGKILL`, and marks the
-   card `cancelled`. Retry re-queues it.
-7. On server start, any `queued` or `running` card is marked `failed` with
-   `error = "interrupted by server restart"`.
+5. Exit code `0` means success: the run activity is marked `succeeded`, the `kanban.card.succeeded` action runs, and the card moves to the column's `on_success` column (falling back to legacy `auto_move_on_success` → `review_column` only when no column defines `on_success`). Entering the next column immediately applies its worktree/trigger/merge workflow, producing automatic agent handoffs (for example Issue Solver → Code Review → QA → Merge → Done). Non-zero keeps the card in the column with `run.status=failed`, `exit_code`, and the last 20 log lines in `run.error`.
+6. Cancel sends `SIGTERM` to the process group, waits 5 s, then `SIGKILL`, and marks the card/run activity `cancelled`. Retry re-queues the card in its current runnable column, or the legacy trigger column.
+7. Entering a `merge` column checks that no run is active, the latest run is not failed, and a worktree branch exists. In `local` mode it merges `branch` into the base branch with `git merge --no-ff` (aborting cleanly on conflict), removes the worktree and branch, records diff/merge activity, and hands off to the column's `on_success` column. In `provider` mode it dispatches the `kanban.card.merge` filter and lets a git-host plugin merge the PR/MR. Failures update `card.merge` (`failed` + error) and leave the card in the merge column for retry.
+8. On server start, any `queued` or `running` card/run activity is marked `failed` with `error = "interrupted by server restart"`.
 
-The prompt includes the card title/id, priority, labels, description, repo, optional run
-environment/branch, and linked issue, followed by explicit instructions to run tests,
-commit, push when a remote exists, and create a change request when appropriate.
+Comments posted in the card activity panel are stored as `comment` activities and included in the next prompt as additional user instructions.
 
 ## Optional run environments
 
-Kanban core does not create worktrees or containers. By default the agent runs in the
-repository root. Integrations can change the working directory, branch, environment, and
-display metadata through the generic `kanban.run.prepare` filter:
+Kanban core creates git worktrees for columns flagged `worktree: true` and records them in `card.context`. Integrations can still change the working directory, branch, environment, and display metadata through the generic `kanban.run.prepare` filter. Core passes `prepared: true` and the prepared `context`; plugins should return that context unchanged instead of creating a second worktree:
 
 ```json
 {
@@ -301,7 +304,8 @@ display metadata through the generic `kanban.run.prepare` filter:
     "path": "/abs/path/to/repo",
     "base": "main",
     "label": "repository"
-  }
+  },
+  "prepared": false
 }
 ```
 
@@ -335,8 +339,9 @@ integrations register handlers for these hooks through the Pegg plugin SDK:
 |---|---|---|---|
 | `kanban.providers` | filter | `[]ProviderInfo` | handlers append their provider |
 | `kanban.issues.fetch` | filter | `IssueFetch` | handlers append normalized issues |
-| `kanban.run.prepare` | filter | `RunPrepare` | handlers change the run context |
+| `kanban.run.prepare` | filter | `RunPrepare` | handlers change the run context (skip when `prepared` is true) |
 | `kanban.card.succeeded` | action | `CardSucceeded` | optional JSON output |
+| `kanban.card.merge` | filter | `CardMerge` | git-host plugins merge the open PR/MR; sets `handled`/`merged` |
 | `kanban.change_request.routes` | filter | `map[string]string` | handlers add default issue → change-request routes |
 
 `ProviderInfo`:
@@ -398,8 +403,27 @@ integrations register handlers for these hooks through the Pegg plugin SDK:
 }
 ```
 
-`RunPrepare` carries the same `change_request_provider` field so the plugin that will
-open the change request is also the one that prepares the worktree.
+`CardMerge`:
+
+```json
+{
+  "card": {"id": "...", "title": "..."},
+  "context": {"kind": "worktree", "path": "...", "branch": "pegg/...", "base": "main"},
+  "repo": "/abs/path/to/repo",
+  "base_branch": "main",
+  "branch": "pegg/...",
+  "change_request_provider": "provider-id",
+  "handled": false,
+  "merged": false,
+  "message": "",
+  "commit": "",
+  "url": ""
+}
+```
+
+A plugin that handles the merge for its resolved provider sets `handled: true` and `merged: true|false` with a message/commit/URL. Unhandled payloads stay unchanged so Kanban can report that no provider handled the merge.
+
+`RunPrepare` carries `prepared` plus the same `change_request_provider` field so the plugin that will open the change request is also the one that prepares the worktree when core has not already done so.
 
 ### Change-request routing
 
@@ -568,10 +592,19 @@ All API responses are JSON unless noted. If `api_token` is set, requests need
 | POST | `/api/cards/{id}/run` | `202` + card |
 | POST | `/api/cards/{id}/cancel` | `200`; `409` if not active |
 | POST | `/api/cards/{id}/retry` | `202` + card |
+| POST | `/api/cards/{id}/comments` | `{text}`; `201` + card with new comment activity |
+| POST | `/api/cards/{id}/merge` | retry/start merge in a merge column; `202` + card, `409` outside merge column |
 | GET | `/api/cards/{id}/log?tail=200` | `text/plain` tail |
+| POST | `/api/columns` | create column; `201` + column |
+| PATCH | `/api/columns/{id}` | partial `{name,agent_id,trigger,worktree,merge,on_success,terminal,wip}` |
+| DELETE | `/api/columns/{id}?move_to=<col>` | delete column, move its cards; `{ok:true}` |
+| POST | `/api/columns/reorder` | `{ids:[...]}` reorder all columns |
+| POST | `/api/agents` | create agent `{name,description,provider,model,prompt}`; `201` + agent |
+| PATCH | `/api/agents/{id}` | partial agent fields |
+| DELETE | `/api/agents/{id}` | delete agent and detach it from columns |
 | POST | `/api/sync` | `{provider,target,labels,state,limit,query}` → stats or per-provider results |
-| GET | `/api/events` | SSE `event: board` / `event: card`, 25 s heartbeat |
-| GET | `/api/config` | sanitized settings |
+| GET | `/api/events` | SSE `event: board` / `event: card` / `event: run.log`, 25 s heartbeat |
+| GET | `/api/config` | sanitized settings including `agent_providers` |
 
 Limits: 1 MiB request bodies (`413` when exceeded), panic recovery, `nosniff` and
 `DENY` frame headers, and per-request logging to the plugin's stderr.
@@ -602,20 +635,25 @@ Tests never call a real model:
 - `hooks_test.go` uses a fake hook runner for provider discovery, import/update, error
   isolation, run-success payloads, and board migration.
 - `server_test.go` uses `httptest` with a temporary board.
+- `upgrade_test.go` covers starter agents/columns, column/agent CRUD and migration,
+  worktree create/reuse/merge/conflict cleanup, prompt `/goal` suffix and provider/model
+  flags, activity history/diff stats, full worktree → agents → merge workflow chain,
+  provider merge hook, merge refusal after failed runs, and the new HTTP endpoints.
 
 Coverage includes default board creation, position renumbering, lock contention between
 two stores, atomic writes, event log entries, config precedence and sanitization, CRUD and
-auth, SSE first event, oversized bodies, log tailing, optional worktree hook usage,
-runner success/failure/cancel/interrupt, hook-driven import/dedupe/update, and legacy
-  board migration.
+auth, SSE first event, oversized bodies, log tailing, core worktree/merge behavior, optional
+worktree hook usage, runner success/failure/cancel/interrupt, agent handoff chains,
+hook-driven import/dedupe/update, and legacy board migration.
 
 ## Limitations
 
 - Linux/macOS process-group semantics are assumed (`Setpgid`, negative PID signals,
   `xdg-open`/`open`). Windows browser launching is present, but process-group cancel is
   POSIX-specific.
-- `provider` and `model` are configuration passthroughs; pass provider/model choices via
-  `agent_args` for the installed Pegg CLI.
+- One primary agent per column. Multi-step flows use multiple columns with `on_success` handoffs.
+- Local auto-merge checks out the base branch in the repository and requires no uncommitted tracked changes in the main checkout; it aborts cleanly on conflicts and leaves the card in the merge column. Provider mode requires a git-host plugin implementing `kanban.card.merge`.
+- Core worktrees use `pegg/<slug>` branches under `worktree_root`; existing integration plugins are updated to reuse core-prepared worktrees instead of creating duplicates.
 - Scheduled sync runs only while the server process is alive; intervals come from `sync_minutes` or a provider's `sync_minutes`.
 - The web UI deliberately has no build step, bundler, or external dependency. It favors a
   small, readable plain-JS client over a framework.

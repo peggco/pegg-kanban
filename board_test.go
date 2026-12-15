@@ -41,15 +41,18 @@ func TestDefaultBoard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if board.Version != 1 {
-		t.Fatalf("version = %d, want 1", board.Version)
+	if board.Version != BoardVersion {
+		t.Fatalf("version = %d, want %d", board.Version, BoardVersion)
 	}
 	if board.ID == "" || board.Name == "" {
 		t.Fatalf("board identity missing: %+v", board)
 	}
-	wantColumns := []string{"backlog", "ready", "in_progress", "review", "done"}
+	wantColumns := []string{"backlog", "ready", "in_progress", "review", "qa", "merge", "done"}
 	if len(board.Columns) != len(wantColumns) {
 		t.Fatalf("columns = %d, want %d", len(board.Columns), len(wantColumns))
+	}
+	if len(board.Agents) < 3 {
+		t.Fatalf("agents = %d, want builtin starter agents", len(board.Agents))
 	}
 	for i, id := range wantColumns {
 		if board.Columns[i].ID != id {

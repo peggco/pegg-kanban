@@ -39,89 +39,242 @@
 </head>
 
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <img class="brand-logo brand-logo-light" src="https://cdn.pegg.dev/logo/light-logo.png" alt="Pegg" width="128" />
-      <img class="brand-logo brand-logo-dark" src="https://cdn.pegg.dev/logo/dark-logo.png" alt="Pegg" width="128" />
-      <div class="brand-text">
-        <h1 id="board-name">Pegg Kanban</h1>
-        <span id="board-repo" class="repo"></span>
-      </div>
-    </div>
-    <div class="header-right">
-      <div class="server" id="server-state">
-        <span id="server-dot" class="dot" aria-hidden="true"></span>
-        <span id="server-label">connecting</span>
-      </div>
-      <div class="actions">
-        <div class="search">
-          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="6.5"></circle>
-            <path d="M16 16l4 4"></path>
-          </svg>
-          <input id="search" type="search" placeholder="Search cards" aria-label="Search cards" autocomplete="off">
-        </div>
-        <button id="sync-btn" class="btn btn-outline" type="button" aria-label="Sync issues" title="Sync issues">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+  <div class="app" id="app">
+    <nav class="rail" aria-label="Primary">
+      <button class="rail-logo" type="button" data-view="board" aria-label="Pegg Kanban — board" title="Board">
+        <span aria-hidden="true">P</span>
+      </button>
+      <div class="rail-nav">
+        <button class="rail-btn" type="button" data-view="board" data-rail="board" aria-label="Board" title="Board">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
             stroke-linejoin="round" aria-hidden="true">
-            <path d="M20 8v5h-5"></path>
-            <path d="M4 16v-5h5"></path>
-            <path d="M6.1 9a7 7 0 0 1 11.6-1.6L20 10"></path>
-            <path d="M17.9 15a7 7 0 0 1-11.6 1.6L4 14"></path>
+            <rect x="3" y="4" width="5" height="16" rx="1.5"></rect>
+            <rect x="10" y="4" width="5" height="11" rx="1.5"></rect>
+            <rect x="17" y="4" width="4" height="7" rx="1.5"></rect>
           </svg>
-          <span class="btn-label">Sync issues</span>
         </button>
-        <button id="new-btn" class="btn btn-primary" type="button" aria-label="New card">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+        <button class="rail-btn" type="button" data-view="running" data-rail="running" aria-label="Running"
+          title="Running">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
             stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 5v14"></path>
-            <path d="M5 12h14"></path>
+            <circle cx="12" cy="12" r="8.5"></circle>
+            <path d="M10 8.8l5 3.2-5 3.2z"></path>
           </svg>
-          <span class="btn-label">New card</span>
+          <span class="rail-badge" id="rail-running-count" hidden></span>
         </button>
-        <button id="theme-btn" class="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme">
-          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        <button class="rail-btn" type="button" data-view="agents" data-rail="agents" aria-label="Agents" title="Agents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="8" width="16" height="11" rx="3"></rect>
+            <path d="M12 4v4M9 13h.01M15 13h.01M9.5 16.5h5"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="rail-bottom">
+        <button class="rail-btn" type="button" data-theme-btn aria-label="Toggle theme" title="Toggle theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
             <path
               d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4">
             </path>
           </svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"></path>
           </svg>
         </button>
+        <button class="rail-btn" type="button" id="help-btn" data-open-help aria-label="Help and shortcuts" title="Help">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5"></circle>
+            <path d="M9.7 9.4a2.4 2.4 0 1 1 3.4 2.2c-.8.4-1.1.9-1.1 1.8"></path>
+            <path d="M12 16.8h.01"></path>
+          </svg>
+        </button>
+        <button class="rail-avatar" type="button" id="avatar-btn" data-open-help aria-label="Workspace info" title="Local workspace">
+          <span aria-hidden="true">PG</span>
+        </button>
+      </div>
+    </nav>
+
+    <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-head">
+        <p class="sidebar-eyebrow">Work</p>
+        <button class="icon sidebar-close" type="button" id="sidebar-close" aria-label="Close sidebar">×</button>
+      </div>
+      <nav class="side-nav" aria-label="Views">
+        <button class="side-nav-item" type="button" data-view="board">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="5" height="16" rx="1.5"></rect>
+            <rect x="10" y="4" width="5" height="11" rx="1.5"></rect>
+            <rect x="17" y="4" width="4" height="7" rx="1.5"></rect>
+          </svg>
+          <span>Board</span>
+          <span class="nav-count" id="nav-board-count"></span>
+        </button>
+        <button class="side-nav-item" type="button" data-view="running">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5"></circle>
+            <path d="M10 8.8l5 3.2-5 3.2z"></path>
+          </svg>
+          <span>Running</span>
+          <span class="nav-count" id="nav-running-count"></span>
+        </button>
+        <button class="side-nav-item" type="button" data-view="agents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="8" width="16" height="11" rx="3"></rect>
+            <path d="M12 4v4M9 13h.01M15 13h.01M9.5 16.5h5"></path>
+          </svg>
+          <span>Agents</span>
+          <span class="nav-count" id="nav-agents-count"></span>
+        </button>
+      </nav>
+      <div class="sidebar-scroll">
+        <section class="side-section" aria-label="Project">
+          <div id="project-card" class="project-card"></div>
+        </section>
+        <section class="side-section" aria-label="Agents">
+          <div class="side-section-head">
+            <h3>Agents</h3>
+            <button id="manage-agents-btn" class="mini-btn" type="button">Manage</button>
+          </div>
+          <div id="side-agents" class="side-list"></div>
+        </section>
+        <section class="side-section" aria-label="Columns">
+          <div class="side-section-head">
+            <h3>Columns</h3>
+          </div>
+          <div id="side-columns" class="side-list"></div>
+        </section>
+      </div>
+      <div class="sidebar-foot">
+        <span class="kbd-hint"><kbd>N</kbd> new card</span>
+        <span class="kbd-hint"><kbd>/</kbd> search</span>
+        <button class="icon side-foot-btn" type="button" data-theme-btn aria-label="Toggle theme" title="Toggle theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path
+              d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4">
+            </path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"></path>
+          </svg>
+        </button>
+        <button class="icon side-foot-btn" type="button" data-open-help aria-label="Help and shortcuts"
+          title="Help">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5"></circle>
+            <path d="M9.7 9.4a2.4 2.4 0 1 1 3.4 2.2c-.8.4-1.1.9-1.1 1.8"></path>
+            <path d="M12 16.8h.01"></path>
+          </svg>
+        </button>
+      </div>
+    </aside>
+    <div id="sidebar-backdrop" class="backdrop" hidden></div>
+
+    <div class="main">
+      <header class="topbar">
+        <button id="menu-btn" class="icon topbar-menu" type="button" aria-label="Toggle sidebar" title="Toggle sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+            aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+        <div class="topbar-title">
+          <h1 id="board-name">Pegg Kanban</h1>
+          <span id="board-repo" class="repo"></span>
+        </div>
+        <div class="server" id="server-state" role="status" aria-live="polite">
+          <span id="server-dot" class="dot" aria-hidden="true"></span>
+          <span id="server-label">connecting</span>
+        </div>
+        <div class="topbar-actions">
+          <div class="search">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5"></circle>
+              <path d="M16 16l4 4"></path>
+            </svg>
+            <input id="search" type="search" placeholder="Search cards" aria-label="Search cards" autocomplete="off">
+          </div>
+          <button id="sync-btn" class="btn btn-outline" type="button" aria-label="Sync issues" title="Sync issues">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 8v5h-5"></path>
+              <path d="M4 16v-5h5"></path>
+              <path d="M6.1 9a7 7 0 0 1 11.6-1.6L20 10"></path>
+              <path d="M17.9 15a7 7 0 0 1-11.6 1.6L4 14"></path>
+            </svg>
+            <span class="btn-label">Sync</span>
+          </button>
+          <button id="add-column-btn" class="btn btn-outline" type="button" aria-label="Add column"
+            title="Add column">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="6" height="16" rx="1.5"></rect>
+              <rect x="12" y="4" width="6" height="16" rx="1.5"></rect>
+              <path d="M21 9v6M18 12h6"></path>
+            </svg>
+            <span class="btn-label">Add column</span>
+          </button>
+          <button id="new-btn" class="btn btn-primary" type="button" aria-label="New card" title="New card (N)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14"></path>
+              <path d="M5 12h14"></path>
+            </svg>
+            <span class="btn-label">New card</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="provider-notice" class="notice" role="status" hidden></div>
+
+      <div class="workspace">
+        <div class="board-wrap">
+          <div id="board-view">
+            <main id="board" class="board" aria-label="Kanban board">
+              <div class="board-loading">Loading board…</div>
+            </main>
+          </div>
+          <section id="running-view" class="view-pane" aria-label="Running work" hidden></section>
+          <section id="agents-view" class="view-pane" aria-label="Agents" hidden></section>
+        </div>
+        <aside id="activity-panel" class="activity-panel" aria-label="Card activity" hidden></aside>
       </div>
     </div>
-  </header>
-
-  <div id="provider-notice" class="notice" role="status" hidden></div>
-
-  <main id="board" class="board" aria-label="Kanban board"></main>
+  </div>
+  <div id="panel-backdrop" class="backdrop" hidden></div>
 
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 
-  <div id="new-modal" class="modal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="new-heading">
+  <div id="card-modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">
       <div class="modal-head">
         <div>
-          <p class="eyebrow">Board</p>
-          <h2 id="new-heading">New card</h2>
+          <p class="eyebrow" id="card-modal-eyebrow">Board</p>
+          <h2 id="card-modal-title">New card</h2>
         </div>
-        <button type="button" class="icon" data-close="new-modal" aria-label="Close">×</button>
+        <button type="button" class="icon" data-close="card-modal" aria-label="Close">×</button>
       </div>
-      <form id="new-form" class="form">
+      <form id="card-form" class="form">
         <label>Title
-          <input name="title" required maxlength="200" autocomplete="off">
+          <input name="title" required maxlength="200" autocomplete="off" placeholder="Short summary">
         </label>
         <label>Description
           <textarea name="body" rows="4" placeholder="What should the agent do?"></textarea>
         </label>
         <div class="grid2">
           <label>Column
-            <select name="column" id="new-column"></select>
+            <select name="column" id="card-column"></select>
           </label>
           <label>Priority
             <select name="priority">
@@ -133,10 +286,15 @@
             </select>
           </label>
         </div>
-        <label>Labels
-          <input name="labels" placeholder="bug, ui" autocomplete="off">
-        </label>
         <div class="grid2">
+          <label>Labels
+            <input name="labels" placeholder="bug, ui" autocomplete="off">
+          </label>
+          <label>Assignee
+            <input name="assignee" placeholder="optional" autocomplete="off">
+          </label>
+        </div>
+        <div id="card-issue-fields" class="grid2">
           <label>Issue repo
             <input name="issue_repo" placeholder="owner/name" autocomplete="off">
           </label>
@@ -144,11 +302,128 @@
             <input name="issue_number" type="number" min="0" step="1" autocomplete="off">
           </label>
         </div>
-        <div class="modal-actions">
-          <button type="button" class="btn btn-outline" data-close="new-modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Add card</button>
+        <div class="modal-actions modal-actions-split">
+          <button id="card-delete-btn" type="button" class="btn btn-danger" hidden>Delete</button>
+          <div class="modal-actions-right">
+            <button type="button" class="btn btn-outline" data-close="card-modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="card-submit">Add card</button>
+          </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div id="column-modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="column-modal-title">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">Workflow</p>
+          <h2 id="column-modal-title">New column</h2>
+        </div>
+        <button type="button" class="icon" data-close="column-modal" aria-label="Close">×</button>
+      </div>
+      <form id="column-form" class="form">
+        <label>Name
+          <input name="name" required maxlength="80" autocomplete="off" placeholder="e.g. In Review">
+        </label>
+        <div class="grid2">
+          <label>Attached agent
+            <select name="agent_id" id="column-agent"></select>
+          </label>
+          <label>Next column on success
+            <select name="on_success" id="column-on-success"></select>
+          </label>
+        </div>
+        <label>WIP limit
+          <input name="wip" type="number" min="0" step="1" placeholder="0 = unlimited">
+        </label>
+        <fieldset class="checks">
+          <legend>When a card enters this column</legend>
+          <label class="check"><input type="checkbox" name="trigger"> <span>Auto-run agent</span></label>
+          <label class="check"><input type="checkbox" name="worktree"> <span>Open worktree</span></label>
+          <label class="check"><input type="checkbox" name="merge"> <span>Auto-merge worktree branch</span></label>
+          <label class="check"><input type="checkbox" name="terminal"> <span>Terminal column (work is finished)</span></label>
+        </fieldset>
+        <div id="column-order-row" class="order-row" hidden>
+          <button type="button" id="column-move-left" class="btn btn-outline btn-sm">← Move left</button>
+          <button type="button" id="column-move-right" class="btn btn-outline btn-sm">Move right →</button>
+        </div>
+        <div class="modal-actions modal-actions-split">
+          <button id="column-delete-btn" type="button" class="btn btn-danger" hidden>Delete</button>
+          <div class="modal-actions-right">
+            <button type="button" class="btn btn-outline" data-close="column-modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="column-submit">Add column</button>
+          </div>
+        </div>
+      </form>
+      <div id="column-delete-confirm" class="danger-zone" hidden>
+        <p class="danger-text">Delete this column? Cards in it can be moved to another column first.</p>
+        <label>Move cards to
+          <select id="column-move-to"></select>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" id="column-delete-cancel">Cancel</button>
+          <button type="button" class="btn btn-danger-solid" id="column-delete-confirm-btn">Delete column</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="agent-modal" class="modal" hidden>
+    <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="agent-modal-title">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">Configuration</p>
+          <h2 id="agent-modal-title">Agents</h2>
+        </div>
+        <button type="button" class="icon" data-close="agent-modal" aria-label="Close">×</button>
+      </div>
+      <div class="agent-manager">
+        <div class="agent-manager-list-col">
+          <button type="button" id="agent-new-btn" class="btn btn-outline btn-block">+ New agent</button>
+          <div id="agent-manager-list" class="agent-manager-list"></div>
+        </div>
+        <div class="agent-manager-form-col">
+          <form id="agent-form" class="form">
+            <div class="form-title-row">
+              <h3 id="agent-form-title">New agent</h3>
+              <span id="agent-builtin-badge" class="badge builtin" hidden>builtin</span>
+            </div>
+            <label>Name
+              <input name="name" required maxlength="80" autocomplete="off" placeholder="e.g. Frontend Agent">
+            </label>
+            <label>Description
+              <input name="description" maxlength="200" autocomplete="off" placeholder="What does this agent do?">
+            </label>
+            <div class="grid2">
+              <label>Provider
+                <input name="provider" list="agent-provider-list" autocomplete="off" placeholder="e.g. claude">
+                <datalist id="agent-provider-list"></datalist>
+              </label>
+              <label>Model
+                <input name="model" list="agent-model-list" autocomplete="off" placeholder="e.g. sonnet">
+                <datalist id="agent-model-list"></datalist>
+              </label>
+            </div>
+            <label>Prompt
+              <textarea name="prompt" rows="9"
+                placeholder="Leave empty to use the default prompt. Placeholders: {{title}}, {{body}}, {{repo}}, {{column}}, {{comments_block}}, {{issue_block}}, {{environment_block}}, {{environment_instruction}}"></textarea>
+            </label>
+            <div class="form-hint-row">
+              <span class="hint">Template variables: <code>{{title}}</code> <code>{{body}}</code> <code>{{repo}}</code>
+                <code>{{column}}</code> <code>{{comments_block}}</code></span>
+              <button type="button" class="mini-btn" id="agent-default-prompt">Use default prompt</button>
+            </div>
+            <div class="modal-actions modal-actions-split">
+              <button id="agent-delete-btn" type="button" class="btn btn-danger" hidden>Delete</button>
+              <div class="modal-actions-right">
+                <button type="button" class="btn btn-outline" data-close="agent-modal">Close</button>
+                <button type="submit" class="btn btn-primary" id="agent-submit">Save agent</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -191,59 +466,16 @@
     </div>
   </div>
 
-  <div id="drawer" class="drawer" hidden>
-    <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-heading">
-      <div class="modal-head drawer-head">
+  <div id="help-modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="help-heading">
+      <div class="modal-head">
         <div>
-          <p class="eyebrow">Card</p>
-          <h2 id="drawer-heading">Details</h2>
+          <p class="eyebrow">Pegg Kanban</p>
+          <h2 id="help-heading">Workspace &amp; shortcuts</h2>
         </div>
-        <button type="button" class="icon" data-close="drawer" aria-label="Close">×</button>
+        <button type="button" class="icon" data-close="help-modal" aria-label="Close">×</button>
       </div>
-      <div class="drawer-body">
-        <label>Title
-          <input id="d-title" maxlength="200" autocomplete="off">
-        </label>
-        <label>Description
-          <textarea id="d-body" rows="5"></textarea>
-        </label>
-        <div class="grid2">
-          <label>Column
-            <select id="d-column"></select>
-          </label>
-          <label>Priority
-            <select id="d-priority">
-              <option value="">none</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="urgent">urgent</option>
-            </select>
-          </label>
-        </div>
-        <label>Labels
-          <input id="d-labels" autocomplete="off">
-        </label>
-        <label>Assignee
-          <input id="d-assignee" autocomplete="off">
-        </label>
-
-        <dl id="d-meta" class="meta"></dl>
-
-        <div class="drawer-actions">
-          <button id="d-save" class="btn btn-primary" type="button">Save</button>
-          <button id="d-run" class="btn btn-outline" type="button">Run</button>
-          <button id="d-retry" class="btn btn-outline" type="button">Retry</button>
-          <button id="d-cancel" class="btn btn-danger" type="button">Cancel run</button>
-          <button id="d-delete" class="btn btn-danger" type="button">Delete</button>
-        </div>
-
-        <div class="log-head">
-          <h3>Agent log</h3>
-          <span id="d-log-status" class="log-status"></span>
-        </div>
-        <pre id="d-log" class="log" tabindex="0">(no log yet)</pre>
-      </div>
+      <div id="help-body" class="help-body"></div>
     </div>
   </div>
 

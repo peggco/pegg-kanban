@@ -58,12 +58,26 @@ func NewService(settings Settings) (*Service, error) {
 		started:    time.Now(),
 	}
 	s.runner = NewRunner(s.store, settings)
+	s.store.Subscribe(func(board *Board) {
+		s.broadcastBoard(board)
+	})
 	s.runner.SetOnChange(func() {
 		if board, err := s.store.Load(); err == nil {
 			s.broadcastBoard(board)
 		}
 	})
 	s.runner.SetOnSuccess(s.runSuccessHooks)
+	s.runner.SetOnSucceeded(s.handleRunSucceeded)
+	s.runner.SetOnOutput(func(cardID, runID, chunk string) {
+		data, err := json.Marshal(map[string]string{
+			"card_id": cardID,
+			"run_id":  runID,
+			"chunk":   chunk,
+		})
+		if err == nil {
+			s.broadcast(sseEvent{name: "run.log", data: data})
+		}
+	})
 	s.runner.SetPrepareRun(s.prepareRun)
 	return s, nil
 }
@@ -218,7 +232,16 @@ func (s *Service) handler() http.Handler {
 	api.HandleFunc("POST /cards/{id}/run", s.handleRunCard)
 	api.HandleFunc("POST /cards/{id}/cancel", s.handleCancelCard)
 	api.HandleFunc("POST /cards/{id}/retry", s.handleRetryCard)
+	api.HandleFunc("POST /cards/{id}/comments", s.handleCommentCard)
+	api.HandleFunc("POST /cards/{id}/merge", s.handleMergeCard)
 	api.HandleFunc("GET /cards/{id}/log", s.handleCardLog)
+	api.HandleFunc("POST /columns", s.handleCreateColumn)
+	api.HandleFunc("PATCH /columns/{id}", s.handlePatchColumn)
+	api.HandleFunc("DELETE /columns/{id}", s.handleDeleteColumn)
+	api.HandleFunc("POST /columns/reorder", s.handleReorderColumns)
+	api.HandleFunc("POST /agents", s.handleCreateAgent)
+	api.HandleFunc("PATCH /agents/{id}", s.handlePatchAgent)
+	api.HandleFunc("DELETE /agents/{id}", s.handleDeleteAgent)
 	api.HandleFunc("POST /sync", s.handleSync)
 	api.HandleFunc("GET /events", s.handleEvents)
 	api.HandleFunc("GET /config", s.handleConfig)
@@ -394,6 +417,12 @@ func (s *Service) handleCreateCard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if col, ok := findColumn(board, column); ok && (col.Worktree || col.Trigger || col.Merge) {
+		s.afterCardEntered(created.ID, "", 0)
+		if refreshed, err := s.store.Card(card.ID); err == nil {
+			created = refreshed
+		}
+	}
 	s.broadcastCard(created)
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -457,16 +486,17 @@ func (s *Service) handlePatchCard(w http.ResponseWriter, r *http.Request) {
 		if patch.Position != nil {
 			position = *patch.Position
 		}
+		before, _ := s.store.Card(id)
 		if _, _, err := s.store.Move(id, *patch.Column, position); err != nil {
 			writeError(w, err)
 			return
 		}
-		if board, err := s.store.Load(); err == nil && *patch.Column == s.triggerColumn(board) {
-			if moved, err := s.store.Card(id); err == nil && isRunnable(moved.Run.Status) {
-				if err := s.runner.Trigger(id); err != nil {
-					log.Printf("kanban: trigger %s after patch: %v", id, err)
-				}
+		if before == nil || before.Column != *patch.Column {
+			old := ""
+			if before != nil {
+				old = before.Column
 			}
+			s.afterCardEntered(id, old, 0)
 		}
 	}
 	card, err := s.store.Card(id)
@@ -499,19 +529,18 @@ func (s *Service) handleMoveCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	before, _ := s.store.Card(id)
 	_, card, err := s.store.Move(id, req.Column, req.Position)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	board, err := s.store.Load()
-	if err == nil && req.Column == s.triggerColumn(board) {
-		status := card.Run.Status
-		if status == "" || status == RunIdle || status == RunFailed || status == RunCancelled || status == RunSucceeded {
-			if err := s.runner.Trigger(id); err != nil {
-				log.Printf("kanban: trigger %s after move: %v", id, err)
-			}
+	if before == nil || before.Column != req.Column {
+		old := ""
+		if before != nil {
+			old = before.Column
 		}
+		s.afterCardEntered(id, old, 0)
 	}
 	card, err = s.store.Card(id)
 	if err != nil {
@@ -524,6 +553,7 @@ func (s *Service) handleMoveCard(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleRunCard(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	s.ensureWorktreeIfNeeded(id)
 	if err := s.runner.Trigger(id); err != nil {
 		writeError(w, err)
 		return
@@ -554,6 +584,16 @@ func (s *Service) handleCancelCard(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleRetryCard(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if card, err := s.store.Card(id); err == nil {
+		if board, err := s.store.Load(); err == nil {
+			if col, ok := findColumn(board, card.Column); ok && col.Merge {
+				go s.mergeCard(id, 0)
+				writeJSON(w, http.StatusAccepted, card)
+				return
+			}
+		}
+	}
+	s.ensureWorktreeIfNeeded(id)
 	if err := s.runner.Retry(id); err != nil {
 		writeError(w, err)
 		return
@@ -585,6 +625,249 @@ func (s *Service) handleCardLog(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(text))
+}
+
+func (s *Service) handleCommentCard(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	id := r.PathValue("id")
+	if _, _, err := s.store.AddComment(id, req.Text); err != nil {
+		writeError(w, err)
+		return
+	}
+	card, err := s.store.Card(id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.broadcastCard(card)
+	writeJSON(w, http.StatusCreated, card)
+}
+
+func (s *Service) handleMergeCard(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	card, err := s.store.Card(id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	board, err := s.store.Load()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	col, ok := findColumn(board, card.Column)
+	if !ok || !col.Merge {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "card is not in a merge column"})
+		return
+	}
+	go s.mergeCard(id, 0)
+	writeJSON(w, http.StatusAccepted, card)
+}
+
+func (s *Service) handleCreateColumn(w http.ResponseWriter, r *http.Request) {
+	var col Column
+	if !decodeJSON(w, r, &col) {
+		return
+	}
+	if _, err := s.store.AddColumn(col); err != nil {
+		writeError(w, err)
+		return
+	}
+	board := mustBoard(s.store)
+	if len(board.Columns) > 0 {
+		col = board.Columns[len(board.Columns)-1]
+	}
+	s.broadcastBoard(board)
+	writeJSON(w, http.StatusCreated, col)
+}
+
+func (s *Service) handlePatchColumn(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var patch struct {
+		ID        *string `json:"id"`
+		Name      *string `json:"name"`
+		AgentID   *string `json:"agent_id"`
+		Trigger   *bool   `json:"trigger"`
+		Worktree  *bool   `json:"worktree"`
+		Merge     *bool   `json:"merge"`
+		OnSuccess *string `json:"on_success"`
+		Terminal  *bool   `json:"terminal"`
+		WIP       *int    `json:"wip"`
+	}
+	if !decodeJSON(w, r, &patch) {
+		return
+	}
+	if patch.ID != nil && *patch.ID != id {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "column id cannot be changed"})
+		return
+	}
+	_, err := s.store.UpdateColumn(id, func(col *Column) error {
+		if patch.Name != nil {
+			col.Name = *patch.Name
+		}
+		if patch.AgentID != nil {
+			col.AgentID = strings.TrimSpace(*patch.AgentID)
+		}
+		if patch.Trigger != nil {
+			col.Trigger = *patch.Trigger
+		}
+		if patch.Worktree != nil {
+			col.Worktree = *patch.Worktree
+		}
+		if patch.Merge != nil {
+			col.Merge = *patch.Merge
+		}
+		if patch.OnSuccess != nil {
+			col.OnSuccess = strings.TrimSpace(*patch.OnSuccess)
+		}
+		if patch.Terminal != nil {
+			col.Terminal = *patch.Terminal
+		}
+		if patch.WIP != nil {
+			col.WIP = *patch.WIP
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	board, err := s.store.Load()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	col, ok := findColumn(board, id)
+	if !ok {
+		writeError(w, ErrColumnNotFound)
+		return
+	}
+	s.broadcastBoard(board)
+	writeJSON(w, http.StatusOK, col)
+}
+
+func (s *Service) handleDeleteColumn(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	moveTo := r.URL.Query().Get("move_to")
+	if _, err := s.store.DeleteColumn(id, moveTo); err != nil {
+		writeError(w, err)
+		return
+	}
+	s.broadcastBoard(mustBoard(s.store))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Service) handleReorderColumns(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	board, err := s.store.ReorderColumns(req.IDs)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.broadcastBoard(board)
+	writeJSON(w, http.StatusOK, board)
+}
+
+func (s *Service) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
+	var agent Agent
+	if !decodeJSON(w, r, &agent) {
+		return
+	}
+	agent.Builtin = false
+	if _, err := s.store.AddAgent(agent); err != nil {
+		writeError(w, err)
+		return
+	}
+	board := mustBoard(s.store)
+	if len(board.Agents) > 0 {
+		agent = board.Agents[len(board.Agents)-1]
+	}
+	s.broadcastBoard(board)
+	writeJSON(w, http.StatusCreated, agent)
+}
+
+func (s *Service) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var patch struct {
+		ID          *string `json:"id"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
+		Provider    *string `json:"provider"`
+		Model       *string `json:"model"`
+		Prompt      *string `json:"prompt"`
+		Builtin     *bool   `json:"builtin"`
+		CreatedAt   *string `json:"created_at"`
+		UpdatedAt   *string `json:"updated_at"`
+	}
+	if !decodeJSON(w, r, &patch) {
+		return
+	}
+	if patch.ID != nil && *patch.ID != id {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "agent id cannot be changed"})
+		return
+	}
+	_, err := s.store.UpdateAgent(id, func(agent *Agent) error {
+		if patch.Name != nil {
+			agent.Name = *patch.Name
+		}
+		if patch.Description != nil {
+			agent.Description = *patch.Description
+		}
+		if patch.Provider != nil {
+			agent.Provider = *patch.Provider
+		}
+		if patch.Model != nil {
+			agent.Model = *patch.Model
+		}
+		if patch.Prompt != nil {
+			agent.Prompt = *patch.Prompt
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	board, err := s.store.Load()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	agent, ok := findAgent(board, id)
+	if !ok {
+		writeError(w, ErrAgentNotFound)
+		return
+	}
+	s.broadcastBoard(board)
+	writeJSON(w, http.StatusOK, agent)
+}
+
+func (s *Service) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.store.DeleteAgent(id); err != nil {
+		writeError(w, err)
+		return
+	}
+	s.broadcastBoard(mustBoard(s.store))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func mustBoard(store *Store) *Board {
+	board, err := store.Load()
+	if err != nil {
+		return &Board{}
+	}
+	return board
 }
 
 func (s *Service) handleSync(w http.ResponseWriter, r *http.Request) {
@@ -638,6 +921,7 @@ func (s *Service) handleSync(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 	config := s.settings.sanitized()
+	config["agent_providers"] = configuredAgentProviders()
 	if target := s.syncTarget(); target != "" {
 		config["sync_target"] = target
 	}
@@ -670,7 +954,7 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch := make(chan sseEvent, 16)
+	ch := make(chan sseEvent, 256)
 	s.sseMu.Lock()
 	id := s.nextClient
 	s.nextClient++
@@ -738,13 +1022,13 @@ func (s *Service) broadcast(ev sseEvent) {
 }
 
 func (s *Service) triggerColumn(board *Board) string {
-	if _, ok := findColumn(board, s.settings.TriggerColumn); ok {
-		return s.settings.TriggerColumn
-	}
 	for _, col := range board.Columns {
 		if col.Trigger {
 			return col.ID
 		}
+	}
+	if _, ok := findColumn(board, s.settings.TriggerColumn); ok {
+		return s.settings.TriggerColumn
 	}
 	return "in_progress"
 }
@@ -804,9 +1088,9 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func writeError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, ErrCardNotFound):
+	case errors.Is(err, ErrCardNotFound), errors.Is(err, ErrAgentNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrColumnNotFound):
+	case errors.Is(err, ErrColumnNotFound), errors.Is(err, ErrInvalidInput):
 		status = http.StatusBadRequest
 	case strings.Contains(err.Error(), "trigger column"), strings.Contains(err.Error(), "not queued or running"):
 		status = http.StatusConflict

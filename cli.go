@@ -138,6 +138,19 @@ func applyCLIFlags(settings *Settings, flags map[string]string) error {
 	if value := flagValue(flags, "review-column"); value != "" {
 		settings.ReviewColumn = value
 	}
+	if value := flagValue(flags, "worktree-root"); value != "" {
+		settings.WorktreeRoot = value
+	}
+	if value := flagValue(flags, "auto-merge-mode"); value != "" {
+		settings.AutoMergeMode = value
+	}
+	if value := flagValue(flags, "goal-suffix"); value != "" {
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("invalid --goal-suffix: %s", value)
+		}
+		settings.GoalSuffix = b
+	}
 	return nil
 }
 
@@ -147,6 +160,7 @@ func parseFlags(args []string) (map[string]string, []string) {
 	boolFlags := map[string]bool{
 		"foreground": true, "open": true, "no-open": true, "all": true,
 		"json": true, "help": true, "h": true, "draft": true, "verbose": true,
+		"goal-suffix": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -609,7 +623,7 @@ Commands:
 
 Flags:
   --host, --port, --workdir, --token, --pegg-bin, --max-parallel,
-  --base,
+  --base, --worktree-root, --auto-merge-mode, --goal-suffix,
   --trigger-column, --review-column, --open, --no-open
 
 Environment:

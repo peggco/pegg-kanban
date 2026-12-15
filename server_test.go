@@ -93,8 +93,8 @@ func TestServerHealthAndCRUD(t *testing.T) {
 	if err := json.Unmarshal(body, &board); err != nil {
 		t.Fatal(err)
 	}
-	if len(board.Columns) != 5 {
-		t.Fatalf("columns = %d", len(board.Columns))
+	if len(board.Columns) != len(defaultColumns()) {
+		t.Fatalf("columns = %d, want %d", len(board.Columns), len(defaultColumns()))
 	}
 
 	status, body = doJSON(t, http.MethodGet, ts.URL+"/api/cards/does-not-exist", nil, nil)

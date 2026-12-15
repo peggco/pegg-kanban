@@ -40,3 +40,5 @@ go.work.sum
 bin/
 .pegg/
 .pegg-artifacts/
+# Agent worktrees
+.pegg-worktrees/

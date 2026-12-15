@@ -611,6 +611,9 @@ func persistKanbanSettings(settings Settings) (string, error) {
 	entry["change_request_provider"] = settings.ChangeRequestProvider
 	entry["change_request_providers"] = settings.ChangeRequestProviders
 	entry["transition_on_success"] = settings.TransitionOnSuccess
+	entry["goal_suffix"] = settings.GoalSuffix
+	entry["worktree_root"] = settings.WorktreeRoot
+	entry["auto_merge_mode"] = settings.AutoMergeMode
 	entry["hooks_timeout_seconds"] = settings.HooksTimeout
 	entry["max_parallel"] = settings.MaxParallel
 	entry["trigger_column"] = settings.TriggerColumn
