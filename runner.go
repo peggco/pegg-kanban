@@ -7,43 +7,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
 
-const promptTemplate = `/goal You are working on a Kanban card.
-
-Card: {{title}} ({{id}})
-Priority: {{priority}}
-Labels: {{labels}}
-Column: {{column}}
-
-Description:
-{{body}}
-
-Repository: {{repo}}
-{{environment_block}}
-{{issue_block}}
-
-Instructions:
-- {{environment_instruction}}
-- Implement the task described on the card. If it came from a tracked issue, satisfy the issue.
-- Run the relevant tests and fix failures you introduce.
-- Commit your changes with a clear conventional-commit message.
-- Push the branch to origin if a remote is configured.
-- If this card has a tracked issue and the target is a git host, create a change request and reference the issue when appropriate.
-- End with a short summary: changes, tests, files, follow-ups.
-`
-
 type runProc struct {
-	cardID    string
-	cancel    chan struct{}
-	cancelOne sync.Once
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	cancelled bool
-	done      chan struct{}
+	cardID     string
+	activityID string
+	runID      string
+	cancel     chan struct{}
+	cancelOne  sync.Once
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	cancelled  bool
+	done       chan struct{}
 }
 
 func (p *runProc) requestCancel() {
@@ -62,15 +41,18 @@ func (p *runProc) isCancelled() bool {
 }
 
 type Runner struct {
-	store      *Store
-	settings   Settings
-	sem        chan struct{}
-	mu         sync.Mutex
-	running    map[string]*runProc
-	onChange   func()
-	onSuccess  func(*Card, *RunContext)
-	prepareRun func(context.Context, *Card, string) (*RunContext, error)
-	serverURL  string
+	store       *Store
+	settings    Settings
+	sem         chan struct{}
+	mu          sync.Mutex
+	running     map[string]*runProc
+	onChange    func()
+	onSuccess   func(*Card, *RunContext)
+	onOutput    func(cardID, runID, chunk string)
+	onSucceeded func(cardID string)
+	prepareRun  func(context.Context, *Card, string) (*RunContext, error)
+	serverURL   string
+	wg          sync.WaitGroup
 }
 
 func NewRunner(store *Store, settings Settings) *Runner {
@@ -95,6 +77,18 @@ func (r *Runner) SetOnChange(fn func()) {
 func (r *Runner) SetOnSuccess(fn func(*Card, *RunContext)) {
 	r.mu.Lock()
 	r.onSuccess = fn
+	r.mu.Unlock()
+}
+
+func (r *Runner) SetOnOutput(fn func(cardID, runID, chunk string)) {
+	r.mu.Lock()
+	r.onOutput = fn
+	r.mu.Unlock()
+}
+
+func (r *Runner) SetOnSucceeded(fn func(cardID string)) {
+	r.mu.Lock()
+	r.onSucceeded = fn
 	r.mu.Unlock()
 }
 
@@ -128,8 +122,12 @@ func (r *Runner) Trigger(cardID string) error {
 	if err != nil {
 		return err
 	}
-	if card.Column != r.triggerColumn(board) {
-		return fmt.Errorf("card %s is in column %q, not the trigger column %q", cardID, card.Column, r.triggerColumn(board))
+	col, ok := findColumn(board, card.Column)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrColumnNotFound, card.Column)
+	}
+	if !columnRunAllowed(board, col, r.settings) {
+		return fmt.Errorf("card %s is in column %q, not a trigger column with an attached agent", cardID, card.Column)
 	}
 
 	r.mu.Lock()
@@ -171,8 +169,10 @@ func (r *Runner) Retry(cardID string) error {
 	}
 	trigger := r.triggerColumn(board)
 	if card.Column != trigger {
-		if _, _, moveErr := r.store.Move(cardID, trigger, -1); moveErr != nil {
-			return moveErr
+		if col, ok := findColumn(board, card.Column); !ok || !columnRunAllowed(board, col, r.settings) {
+			if _, _, moveErr := r.store.Move(cardID, trigger, -1); moveErr != nil {
+				return moveErr
+			}
 		}
 	}
 	return r.Trigger(cardID)
@@ -221,15 +221,38 @@ func (r *Runner) Cancel(cardID string) error {
 
 func (r *Runner) MarkInterrupted() error {
 	_, err := r.store.Update(func(b *Board) error {
+		now := nowRFC3339()
 		for i := range b.Cards {
-			status := b.Cards[i].Run.Status
-			if status != RunRunning && status != RunQueued {
-				continue
+			card := &b.Cards[i]
+			status := card.Run.Status
+			if status == RunRunning || status == RunQueued {
+				card.Run.Status = RunFailed
+				card.Run.Error = "interrupted by server restart"
+				card.Run.FinishedAt = now
+				card.UpdatedAt = now
+				for j := range card.Activity {
+					activity := &card.Activity[j]
+					if activity.Kind == ActivityRun && (activity.Status == RunRunning || activity.Status == RunQueued) {
+						activity.Status = RunFailed
+						activity.Error = "interrupted by server restart"
+						activity.UpdatedAt = now
+					}
+				}
 			}
-			b.Cards[i].Run.Status = RunFailed
-			b.Cards[i].Run.Error = "interrupted by server restart"
-			b.Cards[i].Run.FinishedAt = nowRFC3339()
-			b.Cards[i].UpdatedAt = nowRFC3339()
+			if card.Merge.Status == MergeRunning {
+				card.Merge.Status = MergeFailed
+				card.Merge.Error = "interrupted by server restart"
+				card.Merge.FinishedAt = now
+				card.UpdatedAt = now
+				for j := range card.Activity {
+					activity := &card.Activity[j]
+					if activity.Kind == ActivityMerge && activity.Status == MergeRunning {
+						activity.Status = MergeFailed
+						activity.Error = "interrupted by server restart"
+						activity.UpdatedAt = now
+					}
+				}
+			}
 		}
 		return nil
 	})
@@ -260,6 +283,14 @@ func (r *Runner) Shutdown() {
 			return
 		}
 	}
+	r.wg.Wait()
+}
+
+func (r *Runner) IsRunning(cardID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.running[cardID]
+	return ok
 }
 
 func (r *Runner) Active() []string {
@@ -276,8 +307,12 @@ func (r *Runner) execute(p *runProc) {
 	var runContext *RunContext
 	var card Card
 	var logPath string
+	succeeded := false
 	defer func() {
 		r.forget(p)
+		if succeeded {
+			r.notifySucceeded(p.cardID)
+		}
 		close(p.done)
 		r.notify()
 	}()
@@ -305,6 +340,7 @@ func (r *Runner) execute(p *runProc) {
 		r.finish(card.ID, RunFailed, -1, "load board: "+err.Error())
 		return
 	}
+	agent := r.resolveAgent(board, card)
 
 	repo := r.repoRoot(board)
 	prepare := r.prepareRun
@@ -342,6 +378,10 @@ func (r *Runner) execute(p *runProc) {
 		return nil
 	})
 
+	prompt := buildPromptForAgent(card, repo, runContext, agent, r.settings.GoalSuffix)
+	provider := firstNonEmpty(agent.Provider, r.settings.Provider)
+	model := firstNonEmpty(agent.Model, r.settings.Model)
+
 	logPath = r.store.LogPath(card.ID)
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		r.finish(card.ID, RunFailed, -1, "create log dir: "+err.Error())
@@ -354,26 +394,70 @@ func (r *Runner) execute(p *runProc) {
 	}
 	defer logFile.Close()
 
+	runID := newActivityID()
+	activityID := newActivityID()
+	p.mu.Lock()
+	p.activityID = activityID
+	p.runID = runID
+	p.mu.Unlock()
+	branch := ""
+	if runContext != nil {
+		branch = runContext.Branch
+	}
+	_, _ = r.store.Update(func(b *Board) error {
+		idx := cardIndex(b, card.ID)
+		if idx < 0 {
+			return nil
+		}
+		appendActivity(&b.Cards[idx], Activity{
+			ID:        activityID,
+			Kind:      ActivityRun,
+			RunID:     runID,
+			AgentID:   agent.ID,
+			AgentName: agent.Name,
+			Provider:  provider,
+			Model:     model,
+			Prompt:    prompt,
+			Branch:    branch,
+			Status:    RunRunning,
+			CreatedAt: nowRFC3339(),
+		})
+		b.Cards[idx].UpdatedAt = nowRFC3339()
+		return nil
+	})
+
 	args := []string{"run", "--auto"}
+	if provider != "" {
+		args = append(args, "--provider", provider)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
 	args = append(args, r.settings.AgentArgs...)
-	args = append(args, buildPrompt(card, repo, runContext))
+	args = append(args, prompt)
 
 	var stdinR, stdinW *os.File
 	if r.settings.AutoAnswer {
 		var pipeErr error
 		stdinR, stdinW, pipeErr = os.Pipe()
 		if pipeErr != nil {
-			r.finish(card.ID, RunFailed, -1, "create stdin pipe: "+pipeErr.Error())
+			r.finishRun(card.ID, activityID, RunFailed, -1, "create stdin pipe: "+pipeErr.Error(), "", nil)
 			return
 		}
 		defer stdinR.Close()
 		defer stdinW.Close()
 	}
 
+	stream := &runLogWriter{
+		file: logFile,
+		onChunk: func(chunk string) {
+			r.emitOutput(card.ID, runID, chunk)
+		},
+	}
 	cmd := exec.Command(r.settings.PeggBinary, args...)
 	cmd.Dir = runDir
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
+	cmd.Stdout = stream
+	cmd.Stderr = stream
 	if stdinR != nil {
 		cmd.Stdin = stdinR
 	}
@@ -382,6 +466,7 @@ func (r *Runner) execute(p *runProc) {
 	env = setEnv(env, "PEGG_KANBAN_SERVER", r.currentServerURL())
 	env = setEnv(env, "PEGG_KANBAN_CARD", card.ID)
 	env = setEnv(env, "PEGG_KANBAN_BOARD", r.store.Path())
+	env = setEnv(env, "PEGG_KANBAN_AGENT", agent.ID)
 	if r.settings.APIToken != "" {
 		env = setEnv(env, "PEGG_KANBAN_TOKEN", r.settings.APIToken)
 	}
@@ -393,12 +478,12 @@ func (r *Runner) execute(p *runProc) {
 	p.mu.Lock()
 	if p.cancelled {
 		p.mu.Unlock()
-		r.finish(card.ID, RunCancelled, 0, "cancelled")
+		r.finishRun(card.ID, activityID, RunCancelled, 0, "cancelled", "", nil)
 		return
 	}
 	if err := cmd.Start(); err != nil {
 		p.mu.Unlock()
-		r.finish(card.ID, RunFailed, -1, "start pegg run: "+err.Error())
+		r.finishRun(card.ID, activityID, RunFailed, -1, "start pegg run: "+err.Error(), "", nil)
 		return
 	}
 	p.cmd = cmd
@@ -430,19 +515,24 @@ func (r *Runner) execute(p *runProc) {
 		}
 	}
 
+	output := cleanRunOutput(logPath, 200)
+	var diff *DiffStat
+	if runContext != nil && runContext.Kind == "worktree" && strings.TrimSpace(runContext.Branch) != "" {
+		base := resolveBaseBranch(repo, firstNonEmpty(runContext.Base, r.settings.BaseBranch))
+		diff = gitDiffStat(repo, base, runContext.Branch)
+	}
+
 	if p.isCancelled() {
-		r.finish(card.ID, RunCancelled, exitCode, "cancelled")
+		r.finishRun(card.ID, activityID, RunCancelled, exitCode, "cancelled", output, diff)
 		return
 	}
 	if exitCode != 0 {
-		r.finish(card.ID, RunFailed, exitCode, lastLines(logPath, 20))
+		r.finishRun(card.ID, activityID, RunFailed, exitCode, lastLines(logPath, 20), output, diff)
 		return
 	}
 
-	if r.settings.AutoMoveOnSuccess {
-		_, _, _ = r.store.Move(card.ID, r.settings.ReviewColumn, -1)
-	}
-	r.finish(card.ID, RunSucceeded, 0, "")
+	r.finishRun(card.ID, activityID, RunSucceeded, 0, "", output, diff)
+	succeeded = true
 	if latest, err := r.store.Card(card.ID); err == nil {
 		card = *latest
 	}
@@ -458,6 +548,25 @@ func (r *Runner) finish(cardID, status string, exitCode int, errText string) {
 		rs.Error = errText
 	})
 	r.notify()
+}
+
+func (r *Runner) finishRun(cardID, activityID, status string, exitCode int, errText, output string, diff *DiffStat) {
+	errText = redactSecrets(errText)
+	if activityID != "" {
+		_, _, _ = r.store.UpdateActivity(cardID, activityID, func(a *Activity) {
+			a.Status = status
+			a.ExitCode = exitCode
+			a.Error = errText
+			if output != "" {
+				a.Text = output
+			}
+			if diff != nil {
+				a.Diff = diff
+			}
+			a.UpdatedAt = nowRFC3339()
+		})
+	}
+	r.finish(cardID, status, exitCode, errText)
 }
 
 func (r *Runner) autoAnswer(w *os.File, done <-chan struct{}) {
@@ -497,29 +606,19 @@ func (r *Runner) forget(p *runProc) {
 }
 
 func (r *Runner) triggerColumn(board *Board) string {
-	if _, ok := findColumn(board, r.settings.TriggerColumn); ok {
-		return r.settings.TriggerColumn
-	}
 	for _, col := range board.Columns {
 		if col.Trigger {
 			return col.ID
 		}
 	}
+	if _, ok := findColumn(board, r.settings.TriggerColumn); ok {
+		return r.settings.TriggerColumn
+	}
 	return "in_progress"
 }
 
 func (r *Runner) repoRoot(board *Board) string {
-	if board.Repo != "" {
-		if fi, err := os.Stat(board.Repo); err == nil && fi.IsDir() {
-			if root, err := gitRepoRoot(board.Repo); err == nil {
-				return root
-			}
-		}
-	}
-	if root, err := gitRepoRoot(r.settings.Workdir); err == nil {
-		return root
-	}
-	return r.settings.Workdir
+	return resolveRepoRoot(r.settings, board)
 }
 
 func (r *Runner) currentServerURL() string {
@@ -528,7 +627,109 @@ func (r *Runner) currentServerURL() string {
 	return r.serverURL
 }
 
+func (r *Runner) resolveAgent(board *Board, card Card) Agent {
+	if col, ok := findColumn(board, card.Column); ok && strings.TrimSpace(col.AgentID) != "" {
+		if agent, ok := findAgent(board, col.AgentID); ok {
+			return agent
+		}
+	}
+	if agent, ok := findAgent(board, "issue-solver"); ok {
+		return agent
+	}
+	if len(board.Agents) > 0 {
+		return board.Agents[0]
+	}
+	now := nowRFC3339()
+	return Agent{
+		ID:        "default",
+		Name:      "Agent",
+		Prompt:    defaultAgentPrompt(),
+		Builtin:   true,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+}
+
+func columnAutoRuns(board *Board, col Column, settings Settings) bool {
+	if col.Trigger {
+		return true
+	}
+	explicit := false
+	for _, c := range board.Columns {
+		if c.Trigger || c.AgentID != "" || c.Worktree || c.Merge || c.OnSuccess != "" {
+			explicit = true
+			break
+		}
+	}
+	if explicit {
+		return false
+	}
+	return col.ID == settings.TriggerColumn
+}
+
+func columnRunAllowed(board *Board, col Column, settings Settings) bool {
+	if col.Trigger || strings.TrimSpace(col.AgentID) != "" {
+		return true
+	}
+	return columnAutoRuns(board, col, settings)
+}
+
+func (r *Runner) emitOutput(cardID, runID, chunk string) {
+	chunk = stripANSI(chunk)
+	if strings.TrimSpace(chunk) == "" {
+		return
+	}
+	r.mu.Lock()
+	fn := r.onOutput
+	r.mu.Unlock()
+	if fn != nil {
+		fn(cardID, runID, chunk)
+	}
+}
+
+func (r *Runner) notifySucceeded(cardID string) {
+	r.mu.Lock()
+	fn := r.onSucceeded
+	r.mu.Unlock()
+	if fn != nil {
+		r.wg.Add(1)
+		go func() {
+			defer r.wg.Done()
+			fn(cardID)
+		}()
+		return
+	}
+	if r.settings.AutoMoveOnSuccess {
+		_, _, _ = r.store.Move(cardID, r.settings.ReviewColumn, -1)
+	}
+}
+
+type runLogWriter struct {
+	mu      sync.Mutex
+	file    *os.File
+	onChunk func(string)
+}
+
+func (w *runLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n, err := w.file.Write(p)
+	cb := w.onChunk
+	w.mu.Unlock()
+	if cb != nil && n > 0 {
+		cb(string(p[:n]))
+	}
+	return n, err
+}
+
 func buildPrompt(card Card, repo string, runContext *RunContext) string {
+	return buildPromptForAgent(card, repo, runContext, Agent{
+		ID:     "agent",
+		Name:   "Agent",
+		Prompt: defaultAgentPrompt(),
+	}, true)
+}
+
+func buildPromptForAgent(card Card, repo string, runContext *RunContext, agent Agent, goalSuffix bool) string {
 	priority := card.Priority
 	if priority == "" {
 		priority = "medium"
@@ -574,6 +775,25 @@ func buildPrompt(card Card, repo string, runContext *RunContext) string {
 		issueBlock = fmt.Sprintf("%s: %s %s", label, strings.TrimSpace(ref), card.Issue.URL)
 		issueBlock = strings.TrimSpace(issueBlock)
 	}
+	var comments []string
+	for _, activity := range card.Activity {
+		if activity.Kind == ActivityComment {
+			if text := strings.TrimSpace(activity.Text); text != "" {
+				comments = append(comments, "- "+text)
+			}
+		}
+	}
+	if len(comments) > 12 {
+		comments = comments[len(comments)-12:]
+	}
+	commentsBlock := ""
+	if len(comments) > 0 {
+		commentsBlock = "User comments / additional instructions:\n" + strings.Join(comments, "\n")
+	}
+	template := strings.TrimSpace(agent.Prompt)
+	if template == "" {
+		template = defaultAgentPrompt()
+	}
 	replacer := strings.NewReplacer(
 		"{{title}}", card.Title,
 		"{{id}}", card.ID,
@@ -586,8 +806,36 @@ func buildPrompt(card Card, repo string, runContext *RunContext) string {
 		"{{environment_instruction}}", environmentInstruction,
 		"{{issue_block}}", issueBlock,
 		"{{issue_number}}", issueNumber,
+		"{{comments_block}}", commentsBlock,
+		"{{comments}}", commentsBlock,
+		"{{agent_name}}", agent.Name,
+		"{{agent_description}}", agent.Description,
 	)
-	return replacer.Replace(promptTemplate)
+	result := replacer.Replace(template)
+	if goalSuffix {
+		result = appendGoalSuffix(result)
+	}
+	return result
+}
+
+func appendGoalSuffix(prompt string) string {
+	trimmed := strings.TrimRight(prompt, " \t\r\n")
+	if strings.HasSuffix(trimmed, "/goal") {
+		return trimmed
+	}
+	return trimmed + " /goal"
+}
+
+var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func stripANSI(text string) string {
+	return ansiEscapeRE.ReplaceAllString(text, "")
+}
+
+func cleanRunOutput(logPath string, lines int) string {
+	text := lastLines(logPath, lines)
+	text = stripANSI(text)
+	return strings.TrimSpace(text)
 }
 
 func lastLines(path string, n int) string {

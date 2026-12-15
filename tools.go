@@ -222,6 +222,12 @@ func (p *Plugin) toolAdd(ctx context.Context, raw string) (*peggplugin.ToolResul
 	if err != nil {
 		return nil, err
 	}
+	if col, ok := findColumn(board, column); ok && (col.Worktree || col.Trigger || col.Merge) {
+		svc.afterCardEntered(created.ID, "", 0)
+		if refreshed, err := svc.store.Card(card.ID); err == nil {
+			created = refreshed
+		}
+	}
 	return textResult(prettyJSON(created)), nil
 }
 
@@ -267,16 +273,13 @@ func (p *Plugin) toolUpdate(ctx context.Context, raw string) (*peggplugin.ToolRe
 	if err != nil {
 		return nil, err
 	}
+	before, _ := svc.store.Card(args.ID)
 	if err := applyPatch(svc.store, args.ID, patch); err != nil {
 		return nil, err
 	}
 	if patch.Column != nil {
-		if board, err := svc.store.Load(); err == nil && *patch.Column == svc.triggerColumn(board) {
-			if card, err := svc.store.Card(args.ID); err == nil && isRunnable(card.Run.Status) {
-				if err := svc.runner.Trigger(args.ID); err != nil {
-					return nil, err
-				}
-			}
+		if before != nil && before.Column != *patch.Column {
+			svc.afterCardEntered(args.ID, before.Column, 0)
 		}
 	}
 	card, err := svc.store.Card(args.ID)
@@ -361,15 +364,20 @@ func (p *Plugin) toolMove(ctx context.Context, raw string) (*peggplugin.ToolResu
 	if args.Position != nil {
 		position = *args.Position
 	}
-	board, card, err := svc.store.Move(args.ID, args.Column, position)
+	before, _ := svc.store.Card(args.ID)
+	_, card, err := svc.store.Move(args.ID, args.Column, position)
 	if err != nil {
 		return nil, err
 	}
-	if args.Column == svc.triggerColumn(board) && isRunnable(card.Run.Status) {
-		if err := svc.runner.Trigger(args.ID); err != nil {
-			return nil, err
+	if before == nil || before.Column != args.Column {
+		old := ""
+		if before != nil {
+			old = before.Column
 		}
-		card, _ = svc.store.Card(args.ID)
+		svc.afterCardEntered(args.ID, old, 0)
+		if updated, err := svc.store.Card(args.ID); err == nil {
+			card = updated
+		}
 	}
 	return textResult(prettyJSON(card)), nil
 }
@@ -395,6 +403,7 @@ func (p *Plugin) toolRun(ctx context.Context, raw string) (*peggplugin.ToolResul
 	if err != nil {
 		return nil, err
 	}
+	svc.ensureWorktreeIfNeeded(args.ID)
 	if err := svc.runner.Trigger(args.ID); err != nil {
 		return nil, err
 	}

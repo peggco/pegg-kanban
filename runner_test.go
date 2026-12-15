@@ -32,6 +32,17 @@ func newTestRunnerService(t *testing.T, repo, script string) *Service {
 		t.Fatalf("new service: %v", err)
 	}
 	svc.hookRunner = &fakeHookRunner{}
+	if _, err := svc.store.Update(func(b *Board) error {
+		b.Columns = []Column{
+			{ID: "backlog", Name: "Backlog"},
+			{ID: "in_progress", Name: "In Progress", AgentID: "issue-solver", Trigger: true},
+			{ID: "review", Name: "Review"},
+			{ID: "done", Name: "Done", Terminal: true},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("simplify board: %v", err)
+	}
 	t.Cleanup(svc.runner.Shutdown)
 	return svc
 }
@@ -99,6 +110,13 @@ exit 0
 	triggerCard(t, svc, card)
 
 	final := waitRunStatus(t, svc.store, card.ID, RunSucceeded, 15*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	for final.Column != "review" && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+		if refreshed, err := svc.store.Card(card.ID); err == nil {
+			final = refreshed
+		}
+	}
 	if final.Column != "review" {
 		t.Fatalf("card column = %s, want review", final.Column)
 	}

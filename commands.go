@@ -240,19 +240,22 @@ func commandMove(settings Settings, args []string) (string, error) {
 		return fmt.Sprintf("Moved %s to %s\n", card.ID, card.Column), nil
 	}
 
+	if col, ok := findColumn(board, column); ok && (col.Worktree || col.Merge || columnAutoRuns(board, col, settings)) {
+		if _, startErr := commandStart(settings, false); startErr == nil {
+			if base := runningServerURL(settings); base != "" {
+				var card Card
+				if err := serverRequest(settings, http.MethodPost, base, "/api/cards/"+id+"/move", map[string]any{
+					"column": column, "position": -1,
+				}, &card); err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("Moved %s to %s\n", card.ID, card.Column), nil
+			}
+		}
+	}
 	_, card, err := store.Move(id, column, -1)
 	if err != nil {
 		return "", err
-	}
-	if column == triggerColumnFor(settings, board) && isRunnable(card.Run.Status) {
-		if _, err := commandStart(settings, false); err != nil {
-			return "", err
-		}
-		if base := runningServerURL(settings); base != "" {
-			if err := serverRequest(settings, http.MethodPost, base, "/api/cards/"+id+"/run", nil, nil); err != nil {
-				return "", err
-			}
-		}
 	}
 	return fmt.Sprintf("Moved %s to %s\n", card.ID, card.Column), nil
 }

@@ -16,6 +16,7 @@ const (
 	HookRunPrepare          = "kanban.run.prepare"
 	HookCardSucceeded       = "kanban.card.succeeded"
 	HookChangeRequestRoutes = "kanban.change_request.routes"
+	HookCardMerge           = "kanban.card.merge"
 )
 
 type RunContext struct {
@@ -34,6 +35,21 @@ type RunPrepare struct {
 	BaseBranch            string     `json:"base_branch,omitempty"`
 	ChangeRequestProvider string     `json:"change_request_provider,omitempty"`
 	Context               RunContext `json:"context"`
+	Prepared              bool       `json:"prepared,omitempty"`
+}
+
+type CardMerge struct {
+	Card                  Card        `json:"card"`
+	Context               *RunContext `json:"context,omitempty"`
+	Repo                  string      `json:"repo"`
+	BaseBranch            string      `json:"base_branch,omitempty"`
+	Branch                string      `json:"branch,omitempty"`
+	ChangeRequestProvider string      `json:"change_request_provider,omitempty"`
+	Handled               bool        `json:"handled,omitempty"`
+	Merged                bool        `json:"merged,omitempty"`
+	Message               string      `json:"message,omitempty"`
+	Commit                string      `json:"commit,omitempty"`
+	URL                   string      `json:"url,omitempty"`
 }
 
 type ProviderInfo struct {

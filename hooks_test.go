@@ -18,6 +18,7 @@ type fakeHookRunner struct {
 	succeeded  []CardSucceeded
 	runContext *RunContext
 	applyErr   error
+	cardMerge  *CardMerge
 }
 
 func (f *fakeHookRunner) Apply(ctx context.Context, name string, kind hooks.HookKind, value any) (hooks.Outcome, error) {
@@ -64,6 +65,19 @@ func (f *fakeHookRunner) FilterInto(ctx context.Context, name string, value, out
 			return hooks.Outcome{Value: data, Errors: []string{message}}, nil
 		}
 		req.Issues = append(req.Issues, f.issues[req.Provider]...)
+		data, _ := json.Marshal(req)
+		_ = json.Unmarshal(data, out)
+		return hooks.Outcome{Value: data}, nil
+	case HookCardMerge:
+		var req CardMerge
+		_ = json.Unmarshal(raw, &req)
+		if f.cardMerge != nil {
+			req.Handled = f.cardMerge.Handled
+			req.Merged = f.cardMerge.Merged
+			req.Message = f.cardMerge.Message
+			req.Commit = f.cardMerge.Commit
+			req.URL = f.cardMerge.URL
+		}
 		data, _ := json.Marshal(req)
 		_ = json.Unmarshal(data, out)
 		return hooks.Outcome{Value: data}, nil

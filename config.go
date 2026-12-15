@@ -39,6 +39,9 @@ type Settings struct {
 	ChangeRequestProvider  string            `json:"change_request_provider"`
 	ChangeRequestProviders map[string]string `json:"change_request_providers"`
 	TransitionOnSuccess    string            `json:"transition_on_success"`
+	GoalSuffix             bool              `json:"goal_suffix"`
+	WorktreeRoot           string            `json:"worktree_root"`
+	AutoMergeMode          string            `json:"auto_merge_mode"`
 	HooksTimeout           int               `json:"hooks_timeout_seconds"`
 	Workdir                string            `json:"-"`
 	PluginPath             string            `json:"-"`
@@ -65,6 +68,9 @@ func defaultSettings() Settings {
 		SyncLimit:           50,
 		Feedback:            true,
 		CreateChangeRequest: true,
+		GoalSuffix:          true,
+		WorktreeRoot:        ".pegg-worktrees",
+		AutoMergeMode:       "local",
 		HooksTimeout:        90,
 		Workdir:             wd,
 	}
@@ -190,6 +196,17 @@ func (s *Settings) applyEnv() {
 	}
 	if v := os.Getenv("PEGG_KANBAN_TRANSITION_ON_SUCCESS"); v != "" {
 		s.TransitionOnSuccess = v
+	}
+	if v := os.Getenv("PEGG_KANBAN_GOAL_SUFFIX"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			s.GoalSuffix = b
+		}
+	}
+	if v := os.Getenv("PEGG_KANBAN_WORKTREE_ROOT"); v != "" {
+		s.WorktreeRoot = v
+	}
+	if v := os.Getenv("PEGG_KANBAN_AUTO_MERGE_MODE"); v != "" {
+		s.AutoMergeMode = v
 	}
 	if v := os.Getenv("PEGG_HOOKS_TIMEOUT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -323,10 +340,43 @@ func (s Settings) sanitized() map[string]any {
 		"change_request_provider":  s.ChangeRequestProvider,
 		"change_request_providers": s.ChangeRequestProviders,
 		"transition_on_success":    s.TransitionOnSuccess,
+		"goal_suffix":              s.GoalSuffix,
+		"worktree_root":            s.WorktreeRoot,
+		"auto_merge_mode":          s.AutoMergeMode,
 		"hooks_timeout_seconds":    s.HooksTimeout,
 		"board":                    s.boardPath(),
 		"workdir":                  s.Workdir,
 	}
+}
+
+func configuredAgentProviders() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return []string{}
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".pegg", "pegg.json"))
+	if err != nil {
+		return []string{}
+	}
+	var cfg struct {
+		Providers []struct {
+			Provider string `json:"provider"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return []string{}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(cfg.Providers))
+	for _, provider := range cfg.Providers {
+		name := strings.TrimSpace(provider.Provider)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
 }
 
 func resolvePeggBinary() string {

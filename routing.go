@@ -14,7 +14,7 @@ func (s *Service) changeRequestRoutes(ctx context.Context) map[string]string {
 	if s.hookRunner != nil {
 		outcome, err := s.hookRunner.FilterInto(ctx, HookChangeRequestRoutes, routes, &routes)
 		switch {
-		case errors.Is(err, hooks.ErrNoHandler):
+		case errors.Is(err, hooks.ErrNoHandler), errors.Is(err, hooks.ErrNoHostDispatcher):
 		case err != nil:
 			log.Printf("kanban: change request routes hook failed: %v", err)
 		case len(outcome.Errors) > 0:
